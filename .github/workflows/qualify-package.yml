@@ -1,10 +1,8 @@
-name: Publish NuGet package
+name: Qualify DurableBuffer package identity
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
-  workflow_dispatch:
+    branches: [build/qualify-durablebuffer-1-0-1]
 
 permissions:
   contents: read
@@ -22,7 +20,7 @@ env:
 
 jobs:
   publish:
-    name: Build, pack, and publish NuGet package
+    name: Build and inspect candidate
     runs-on: ubuntu-latest
 
     steps:
@@ -48,14 +46,6 @@ jobs:
             exit 1
           fi
 
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            tag_version="${GITHUB_REF_NAME#v}"
-            if [[ "$tag_version" != "$source_version" ]]; then
-              echo "Tag version '$tag_version' does not match source version '$source_version'." >&2
-              exit 1
-            fi
-          fi
-
           echo "package_version=$source_version" >> "$GITHUB_OUTPUT"
 
       - name: Verify new package identity against actual feed and tags
@@ -68,10 +58,6 @@ jobs:
           set -euo pipefail
           curl --fail --silent --show-error --location --user "$GITHUB_ACTOR:$GITHUB_TOKEN" https://nuget.pkg.github.com/DeltaZulu-OU/download/deltazulu.durablebuffer/index.json --output "$RUNNER_TEMP/published.json"
           git ls-remote --tags --refs origin 'refs/tags/v*' > "$RUNNER_TEMP/tags.txt"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            awk -F '\t' -v ref="refs/tags/v$PACKAGE_VERSION" '$2 != ref' "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/other-tags.txt"
-            mv "$RUNNER_TEMP/other-tags.txt" "$RUNNER_TEMP/tags.txt"
-          fi
           python3 .github/scripts/check_package_version.py "$PACKAGE_VERSION" "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/tags.txt"
 
       - name: Restore locked dependencies
