@@ -4,6 +4,7 @@
     <AssemblyName>DeltaZulu.DurableBuffer</AssemblyName>
     <IsPackable>true</IsPackable>
     <PackageId>DeltaZulu.DurableBuffer</PackageId>
+    <Version>1.0.1</Version>
     <Title>DeltaZulu Durable Buffer</Title>
     <Description>Durable disk-backed buffering, backpressure, recovery, and dead-lettering for .NET.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
