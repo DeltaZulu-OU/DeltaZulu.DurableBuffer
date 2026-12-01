@@ -10,7 +10,7 @@ The library is intentionally small: it has no runtime dependencies beyond `Micro
 - **Application-owned consumption**: records are accumulated in memory, sealed by record count, byte size, or age, and exposed through a bounded `ChannelReader<StoredChunk>` for your consumer to complete, release, or dead-letter.
 - **Backpressure controls**: choose whether a full live buffer blocks, rejects the newest record, or drops the oldest sealed chunk.
 - **Consumer-directed retry and dead-lettering**: consumers can release chunks back to the sealed queue for retry or move failed chunks into bounded dead-letter storage.
-- **Startup recovery**: valid sealed chunks are re-enqueued, incomplete active files are quarantined, legacy `dispatching/` files are migrated back to `sealed/`, and orphaned files are quarantined.
+- **Startup recovery**: valid sealed chunks are re-enqueued, incomplete active files are quarantined, and orphaned files are quarantined.
 - **Metrics and events**: query `BufferSnapshot` and subscribe to `BufferEvent` notifications, including dead-letter and quarantine eviction events.
 - **Reactive facade without framework dependency**: `DeltaZulu.DurableBuffer.Rx` is a convenience facade over the same single-buffer queue and event stream; it does not add pub/sub routing, fan-out, or broker semantics, and it requires no Rx.NET/R3/Dataflow dependency.
 - **Format-agnostic records**: provide any `IRecordSerializer<T>` implementation; a JSON serializer is included.
@@ -189,13 +189,14 @@ Completed chunks use the `.chunk` payload file and a companion `.meta.json` meta
 
 ## Recovery behavior
 
+Use a current-format storage directory. A non-empty obsolete `dispatching/` directory is rejected before startup modifies the storage path; no prior-development layout is migrated or deleted ([DEC-0039](https://github.com/DeltaZulu-OU/docs/blob/master/decisions/DEC-0039-pre-release-compatibility-policy.md)).
+
 On startup, the recovery manager:
 
 1. Quarantines incomplete active files.
-2. Migrates files from the legacy `dispatching/` directory back to `sealed/`.
-3. Validates sealed chunks and rebuilds catalog availability.
-4. Quarantines invalid chunks or orphaned metadata/payload files.
-5. Starts bounded dispatch from the catalog and updates live disk, dead-letter, and quarantine usage metrics.
+2. Validates sealed chunks and rebuilds catalog availability.
+3. Quarantines invalid chunks or orphaned metadata/payload files.
+4. Starts bounded dispatch from the catalog and updates live disk, dead-letter, and quarantine usage metrics.
 
 ## Metrics and events
 

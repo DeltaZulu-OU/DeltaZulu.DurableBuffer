@@ -55,24 +55,20 @@ public sealed class FileChunkStoreTests
     }
 
     [TestMethod]
-    public async Task Constructor_MigratesLegacyDispatchingDirectory()
+    public void Constructor_RejectsUnsupportedLayoutWithoutChangingFiles()
     {
-        var basePath = Path.Combine(Path.GetTempPath(), $"dz_migrate_{Guid.NewGuid():N}");
+        var basePath = Path.Combine(Path.GetTempPath(), $"dz_unsupported_{Guid.NewGuid():N}");
         try
         {
-            var legacyDir = Path.Combine(basePath, "dispatching");
-            Directory.CreateDirectory(legacyDir);
-            var chunkId = ChunkId.NewChunkId();
-            await File.WriteAllTextAsync(Path.Combine(legacyDir, $"{chunkId.Value}.chunk"), "data");
-            await File.WriteAllTextAsync(
-                Path.Combine(legacyDir, $"{chunkId.Value}.meta.json"),
-                $$"""{"chunkId":"{{chunkId.Value}}","createdUtc":"2026-01-01T00:00:00+00:00","recordCount":1,"payloadBytes":4,"checksum":"sha256:x"}""");
+            var unsupportedDir = Path.Combine(basePath, "dispatching");
+            Directory.CreateDirectory(unsupportedDir);
+            var file = Path.Combine(unsupportedDir, "retained.chunk");
+            File.WriteAllText(file, "retained evidence");
 
-            var store = new FileChunkStore(basePath);
+            Assert.ThrowsExactly<InvalidDataException>(() => new FileChunkStore(basePath));
 
-            Assert.IsTrue(File.Exists(Path.Combine(store.SealedPath, $"{chunkId.Value}.chunk")));
-            Assert.IsTrue(File.Exists(Path.Combine(store.SealedPath, $"{chunkId.Value}.meta.json")));
-            Assert.IsFalse(Directory.Exists(Path.Combine(basePath, "dispatching")));
+            Assert.AreEqual("retained evidence", File.ReadAllText(file));
+            Assert.IsFalse(Directory.Exists(Path.Combine(basePath, "sealed")));
         }
         finally
         {

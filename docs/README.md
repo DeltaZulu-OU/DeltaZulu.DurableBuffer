@@ -14,6 +14,6 @@ Estate-wide architectural policy, Constraints, the current target and planning a
 
 ## Local scope
 
-This is a payload-opaque durable edge queue, distinct from LocalStream's retained multi-consumer log. It is optional at service edges under DEC-0033. Historical release/version observations are not current package proof; C14 covers compatibility and publishing evidence.
+This is a payload-opaque durable edge queue, distinct from LocalStream's retained multi-consumer log. It is optional at service edges under DEC-0033. Historical release/version observations are not current package proof; C14 covers current-package interoperability and publishing evidence. [DEC-0039](https://github.com/DeltaZulu-OU/docs/blob/master/decisions/DEC-0039-pre-release-compatibility-policy.md) excludes historical development-version migration; current crash recovery remains required.
 
 Only tested behavior is verified; a target architecture or historical report is not proof of current runtime conformance.

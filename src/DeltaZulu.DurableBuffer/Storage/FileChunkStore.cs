@@ -30,8 +30,8 @@ internal sealed class FileChunkStore : IChunkStore
         _onDeadLetterEvicted = onDeadLetterEvicted;
         _onQuarantineEvicted = onQuarantineEvicted;
 
+        RejectUnsupportedStorageLayout(basePath);
         EnsureDirectories(basePath);
-        MigrateLegacyDispatchingDirectory(basePath);
     }
 
     public string DeadLetterPath { get; }
@@ -203,46 +203,15 @@ internal sealed class FileChunkStore : IChunkStore
         catch { /* best effort */ }
     }
 
-    /// <summary>
-    /// Older buffer versions parked in-flight chunks in a "dispatching" directory.
-    /// Move any leftovers back into "sealed" so recovery re-validates and re-queues
-    /// them, then drop the legacy directory.
-    /// </summary>
-    private void MigrateLegacyDispatchingDirectory(string basePath)
+    private static void RejectUnsupportedStorageLayout(string basePath)
     {
-        var legacyPath = Path.Combine(basePath, "dispatching");
-        if (!Directory.Exists(legacyPath))
+        var unsupportedPath = Path.Combine(basePath, "dispatching");
+        if (Directory.Exists(unsupportedPath) &&
+            Directory.EnumerateFileSystemEntries(unsupportedPath).Any())
         {
-            return;
-        }
-
-        foreach (var file in Directory.EnumerateFiles(legacyPath))
-        {
-            var destination = Path.Combine(SealedPath, Path.GetFileName(file));
-            try
-            {
-                EnsureNotSymlink(file);
-                if (!File.Exists(destination))
-                {
-                    File.Move(file, destination);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogWarning(ex, "Failed to migrate legacy dispatching file: {File}", file);
-            }
-        }
-
-        try
-        {
-            if (!Directory.EnumerateFileSystemEntries(legacyPath).Any())
-            {
-                Directory.Delete(legacyPath);
-            }
-        }
-        catch
-        {
-            // Best effort: an undeletable empty directory is harmless.
+            throw new InvalidDataException(
+                "Unsupported buffer storage layout: non-empty dispatching directory. " +
+                "Use a current-format storage path; existing files have not been modified.");
         }
     }
 

@@ -47,7 +47,7 @@ DeltaZulu.DurableBuffer is a local durable buffering library for .NET 10. It sit
 6. **Complete:** On success, the consumer calls `Reader.CompleteAsync(chunk)`, which deletes the chunk files, marks catalog terminal state, and frees live-buffer disk capacity.
 7. **Retry:** On a retryable failure, the consumer calls `Reader.ReleaseAsync(chunk)`, which transitions catalog state back to available.
 8. **Dead-letter:** On a terminal failure, the consumer calls `Reader.DeadLetterAsync(chunk, reason)`, which moves the chunk into bounded `deadletter/` storage, marks catalog terminal state, and frees live-buffer disk capacity.
-9. **Recovery:** On startup, `FileSystemRecoveryManager` quarantines incomplete active files, migrates legacy dispatching files, validates chunks, rebuilds catalog availability, and quarantines orphans.
+9. **Recovery:** On startup, `FileSystemRecoveryManager` quarantines incomplete active files, validates chunks, rebuilds catalog availability, and quarantines orphans.
 
 ## Binary chunk format
 
@@ -100,12 +100,13 @@ Retry policy is intentionally owned by the consumer. The buffer only provides pr
 
 ## File state transitions
 
+Only the current storage layout is supported. Construction rejects a non-empty obsolete `dispatching/` directory before changing files; it does not migrate or delete that data (DEC-0039).
+
 ```text
 active/*.tmp  →  (quarantined on recovery)
 sealed/*.chunk + *.meta.json  →  (deleted on CompleteAsync)
                               →  sealed/ (ReleaseAsync re-enqueues the existing files)
                               →  deadletter/ (DeadLetterAsync)
-legacy dispatching/*          →  sealed/ (constructor migration)
 invalid or orphaned files     →  quarantine/
 ```
 
