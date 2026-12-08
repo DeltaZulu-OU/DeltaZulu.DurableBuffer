@@ -13,7 +13,7 @@ on:
       - 'src/**'
       - 'tests/**'
   push:
-    branches: [ main, master ]
+    branches: [ main, master, fix/stop-write-admission ]
     paths:
       - '.github/*.yml'
       - '.github/workflows/*.yml'
