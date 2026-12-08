@@ -537,7 +537,9 @@ public sealed class BufferIntegrationTests
     }
 
     [TestMethod]
-    public async Task DropOldest_DeleteFailureDoesNotLoseAvailableChunkOrCountDroppedRecords()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DropOldest_DeleteFailureAccountsForActualPayloadRemoval(bool failSidecar)
     {
         var fail = true;
         await using var host = new DurableBufferHost<string>(
@@ -546,7 +548,7 @@ public sealed class BufferIntegrationTests
                 MaxDiskBytes = 5000, MaxInFlightChunks = 1, FullPolicy = BufferFullPolicy.DropOldest
             }, new JsonRecordSerializer<string>(), null,
             path => {
-                if (fail && path.EndsWith(".chunk", StringComparison.Ordinal))
+                if (fail && path.EndsWith(failSidecar ? ".meta.json" : ".chunk", StringComparison.Ordinal))
                     throw new IOException("Injected delete failure");
                 File.Delete(path);
             });
@@ -559,12 +561,13 @@ public sealed class BufferIntegrationTests
             Assert.IsTrue((await host.Writer.WriteAsync(new string('b', 1000), token)).IsAccepted);
 
         await Assert.ThrowsExactlyAsync<IOException>(() => host.Writer.WriteAsync("new", token).AsTask());
-        Assert.AreEqual(0L, host.Writer.GetSnapshot().RecordsDroppedTotal);
-        Assert.AreEqual(1, host.Writer.GetSnapshot().AvailableChunks);
+        Assert.AreEqual(failSidecar ? 3L : 0L, host.Writer.GetSnapshot().RecordsDroppedTotal);
+        Assert.AreEqual(failSidecar ? 0 : 1, host.Writer.GetSnapshot().AvailableChunks);
+        Assert.AreEqual(6L, host.Writer.GetSnapshot().RecordsAcceptedTotal);
         Assert.AreEqual(StoredBytes("sealed"), host.Writer.GetSnapshot().DiskBytesUsed);
         fail = false;
         var result = await host.Writer.WriteAsync("new", token);
-        Assert.AreEqual(BufferWriteStatus.DroppedOldestAndAccepted, result.Status);
+        Assert.AreEqual(failSidecar ? BufferWriteStatus.Accepted : BufferWriteStatus.DroppedOldestAndAccepted, result.Status);
         Assert.AreEqual(3L, host.Writer.GetSnapshot().RecordsDroppedTotal);
         await host.Reader.CompleteAsync(held, token);
     }
@@ -595,13 +598,15 @@ public sealed class BufferIntegrationTests
     }
 
     [TestMethod]
-    public async Task DeadLetter_EvictionFailureRetainsBothFilesAndDoesNotReportEviction()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DeadLetter_EvictionFailureDoesNotReportSuccessfulEviction(bool failSidecar)
     {
         await using var host = new DurableBufferHost<string>(
             new DurableBufferOptions { StoragePath = _storagePath, MaxChunkRecords = 1, MaxDeadLetterBytes = 1 },
             new JsonRecordSerializer<string>(), null,
             path => {
-                if (path.EndsWith(".chunk", StringComparison.Ordinal))
+                if (path.EndsWith(failSidecar ? ".meta.json" : ".chunk", StringComparison.Ordinal))
                     throw new IOException("Injected delete failure");
                 File.Delete(path);
             });
@@ -613,7 +618,7 @@ public sealed class BufferIntegrationTests
         var snapshot = host.Writer.GetSnapshot();
         Assert.AreEqual(1L, snapshot.ChunksDeadLetteredTotal);
         Assert.AreEqual(0L, snapshot.ChunksDeadLetterEvictedTotal);
-        Assert.AreEqual(2, Directory.GetFiles(Path.Combine(_storagePath, "deadletter")).Length);
+        Assert.AreEqual(failSidecar ? 1 : 2, Directory.GetFiles(Path.Combine(_storagePath, "deadletter")).Length);
         Assert.AreEqual(StoredBytes("deadletter"), snapshot.DeadLetterBytesUsed);
         Assert.AreEqual(0L, snapshot.DiskBytesUsed);
     }

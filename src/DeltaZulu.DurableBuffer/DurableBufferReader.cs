@@ -41,9 +41,15 @@ internal sealed class DurableBufferReader : IDurableBufferReader
         CancellationToken cancellationToken = default)
     {
         var storedBytes = FileChunkStore.GetChunkFileBytes(chunk);
-        await _store.DeleteAsync(chunk, cancellationToken);
+        try
+        {
+            await _store.DeleteAsync(chunk, cancellationToken);
+        }
+        finally
+        {
+            AccountRemovedBytes(chunk, storedBytes);
+        }
         _metrics.ChunkCompleted();
-        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(chunk) - storedBytes);
         _onChunkTerminal?.Invoke(chunk);
         _signalSpaceAvailable?.Invoke();
         _events.Publish(BufferEvent.Create(
@@ -56,14 +62,27 @@ internal sealed class DurableBufferReader : IDurableBufferReader
         CancellationToken cancellationToken = default)
     {
         var storedBytes = FileChunkStore.GetChunkFileBytes(chunk);
-        var deadLettered = await _store.MoveToDeadLetterAsync(chunk, cancellationToken);
-        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(chunk) - storedBytes);
+        StoredChunk deadLettered;
+        try
+        {
+            deadLettered = await _store.MoveToDeadLetterAsync(chunk, cancellationToken);
+        }
+        finally
+        {
+            AccountRemovedBytes(chunk, storedBytes);
+        }
         _onChunkTerminal?.Invoke(chunk);
         _signalSpaceAvailable?.Invoke();
         _metrics.ChunkDeadLettered();
         _events.Publish(BufferEvent.Create(
             BufferEventType.BufferChunkDeadLettered, deadLettered.Id.Value,
             detail: reason, chunk: deadLettered));
+    }
+
+    private void AccountRemovedBytes(StoredChunk chunk, long storedBytes)
+    {
+        var removedBytes = storedBytes - FileChunkStore.GetChunkFileBytes(chunk);
+        _metrics.AddDiskBytes(-removedBytes);
     }
 
     public async ValueTask ReleaseAsync(

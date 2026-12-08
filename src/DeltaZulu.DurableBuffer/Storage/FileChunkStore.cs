@@ -12,7 +12,7 @@ internal sealed class FileChunkStore : IChunkStore
     private readonly long _maxDeadLetterBytes;
     private readonly long _maxQuarantineBytes;
     private readonly Action<StoredChunk, long>? _onDeadLetterEvicted;
-    private readonly Action<long>? _onDeadLetterAdded;
+    private readonly Action<long>? _onDeadLetterBytesChanged;
     private readonly Action<string, long>? _onQuarantineEvicted;
 
     public FileChunkStore(
@@ -22,7 +22,7 @@ internal sealed class FileChunkStore : IChunkStore
         long maxQuarantineBytes = long.MaxValue,
         Action<StoredChunk, long>? onDeadLetterEvicted = null,
         Action<string, long>? onQuarantineEvicted = null,
-        Action<long>? onDeadLetterAdded = null,
+        Action<long>? onDeadLetterBytesChanged = null,
         Action<string>? deleteFile = null)
     {
         SealedPath = Path.Combine(basePath, "sealed");
@@ -33,7 +33,7 @@ internal sealed class FileChunkStore : IChunkStore
         _maxDeadLetterBytes = maxDeadLetterBytes;
         _maxQuarantineBytes = maxQuarantineBytes;
         _onDeadLetterEvicted = onDeadLetterEvicted;
-        _onDeadLetterAdded = onDeadLetterAdded;
+        _onDeadLetterBytesChanged = onDeadLetterBytesChanged;
         _onQuarantineEvicted = onQuarantineEvicted;
 
         RejectUnsupportedStorageLayout(basePath);
@@ -44,10 +44,19 @@ internal sealed class FileChunkStore : IChunkStore
     public string QuarantinePath { get; }
     public string SealedPath { get; }
 
-    public ValueTask DeleteAsync(StoredChunk chunk, CancellationToken cancellationToken = default)
+    public ValueTask DeleteAsync(StoredChunk chunk, CancellationToken cancellationToken = default) =>
+        DeleteAsync(chunk, cancellationToken, null);
+
+    internal ValueTask DeleteAsync(StoredChunk chunk, CancellationToken cancellationToken, Action? onPayloadDeleted)
     {
-        SafeDelete(chunk.ChunkFilePath);
-        SafeDelete(chunk.MetadataFilePath);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Validate both paths before removing either. If payload deletion fails,
+        // leave its metadata intact so the original pair remains recoverable.
+        EnsureNotSymlink(chunk.ChunkFilePath);
+        EnsureNotSymlink(chunk.MetadataFilePath);
+        _deleteFile(chunk.ChunkFilePath);
+        onPayloadDeleted?.Invoke();
+        _deleteFile(chunk.MetadataFilePath);
         return ValueTask.CompletedTask;
     }
 
@@ -71,9 +80,19 @@ internal sealed class FileChunkStore : IChunkStore
         StoredChunk chunk,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var moved = await MoveChunkAsync(chunk, DeadLetterPath);
-        _onDeadLetterAdded?.Invoke(GetChunkFileBytes(moved));
-        await TrimDeadLetterAsync(cancellationToken);
+        _onDeadLetterBytesChanged?.Invoke(GetChunkFileBytes(moved));
+        // The pair is already moved. Cancellation or an unrelated trimming
+        // failure must not invalidate that completed transition.
+        try
+        {
+            await TrimDeadLetterAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _logger?.LogWarning(ex, "Dead-letter retention trimming failed");
+        }
         return moved;
     }
 
@@ -203,11 +222,19 @@ internal sealed class FileChunkStore : IChunkStore
         return file.LastWriteTimeUtc;
     }
 
-    private void SafeDelete(string path)
+    private bool TryDeleteRetentionFile(string path)
     {
-        EnsureNotSymlink(path);
-        try { _deleteFile(path); }
-        catch { /* best effort */ }
+        try
+        {
+            EnsureNotSymlink(path);
+            _deleteFile(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _logger?.LogWarning(ex, "Retention deletion failed: {Path}", path);
+            return false;
+        }
     }
 
     private static void RejectUnsupportedStorageLayout(string basePath)
@@ -231,7 +258,25 @@ internal sealed class FileChunkStore : IChunkStore
         var targetMeta = Path.Combine(targetDir, Path.GetFileName(chunk.MetadataFilePath));
 
         File.Move(chunk.ChunkFilePath, targetChunk);
-        File.Move(chunk.MetadataFilePath, targetMeta);
+        try
+        {
+            File.Move(chunk.MetadataFilePath, targetMeta);
+        }
+        catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                File.Move(targetChunk, chunk.ChunkFilePath);
+            }
+            catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
+            {
+                // Both failures must reach the caller. The moved payload is
+                // still evidence, not a successfully dead-lettered pair.
+                _onDeadLetterBytesChanged?.Invoke(new FileInfo(targetChunk).Length);
+                throw new AggregateException("Chunk metadata move and payload rollback both failed.", moveError, rollbackError);
+            }
+            throw;
+        }
 
         return ValueTask.FromResult(chunk with {
             ChunkFilePath = targetChunk,
@@ -306,12 +351,23 @@ internal sealed class FileChunkStore : IChunkStore
         {
             var evicted = ordered[index++];
             var bytes = GetChunkFileBytes(evicted);
-            SafeDelete(evicted.ChunkFilePath);
-            SafeDelete(evicted.MetadataFilePath);
-            var remainingBytes = GetChunkFileBytes(evicted);
-            var removedBytes = bytes - remainingBytes;
+            var deleted = false;
+            try
+            {
+                await DeleteAsync(evicted, cancellationToken);
+                deleted = true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                _logger?.LogWarning(ex, "Dead-letter chunk eviction failed: {ChunkId}", evicted.Id);
+            }
+
+            var removedBytes = bytes - GetChunkFileBytes(evicted);
             total -= removedBytes;
-            _onDeadLetterEvicted?.Invoke(evicted, removedBytes);
+            if (deleted)
+                _onDeadLetterEvicted?.Invoke(evicted, removedBytes);
+            else
+                _onDeadLetterBytesChanged?.Invoke(-removedBytes);
         }
     }
 
@@ -333,9 +389,12 @@ internal sealed class FileChunkStore : IChunkStore
         while (total > _maxQuarantineBytes && index < files.Count)
         {
             var file = files[index++];
-            total -= file.Length;
-            SafeDelete(file.FullName);
-            _onQuarantineEvicted?.Invoke(file.FullName, file.Length);
+            var bytes = file.Length;
+            if (TryDeleteRetentionFile(file.FullName))
+            {
+                total -= bytes;
+                _onQuarantineEvicted?.Invoke(file.FullName, bytes);
+            }
         }
     }
 }

@@ -84,7 +84,7 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
                     BufferEventType.BufferQuarantineEvicted,
                     detail: $"Quarantine capacity exceeded; evicted {Path.GetFileName(path)}"));
             },
-            onDeadLetterAdded: _metrics.AddDeadLetterBytes,
+            onDeadLetterBytesChanged: _metrics.AddDeadLetterBytes,
             deleteFile: deleteFile);
 
         var backpressure = new BackpressureController(options);
@@ -359,22 +359,42 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!_catalog.TryRemoveOldestAvailable(out var oldest))
+        // Reserve the available chunk against concurrent dispatch. Do not mark
+        // it terminal before the payload has actually been removed.
+        if (!_catalog.TryDequeueAvailable(out var oldest))
         {
             return false;
         }
 
+        var payloadDeleted = false;
         var storedBytes = FileChunkStore.GetChunkFileBytes(oldest);
-        await _store.DeleteAsync(oldest, cancellationToken);
-        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(oldest) - storedBytes);
-        _metrics.RecordDropped(oldest.Metadata.RecordCount);
+        try
+        {
+            await _store.DeleteAsync(oldest, cancellationToken, () => payloadDeleted = true);
+        }
+        finally
+        {
+            _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(oldest) - storedBytes);
+            if (payloadDeleted)
+            {
+                _catalog.TryMarkTerminal(oldest);
+                // Records have been removed even if sidecar cleanup failed.
+                // The caller still receives that cleanup failure.
+                _metrics.RecordDropped(oldest.Metadata.RecordCount);
+            }
+            else
+            {
+                _catalog.TryMarkAvailable(oldest);
+            }
+            UpdateDispatchPressure(DispatchWaitReason.None);
+            SignalDispatcher();
+        }
+
         _eventBroadcaster.Publish(BufferEvent.Create(
             BufferEventType.BufferChunkDropped,
             oldest.Id.Value,
             detail: "Dropped oldest available chunk to free space",
             chunk: oldest));
-
-        UpdateDispatchPressure(DispatchWaitReason.None);
         return true;
     }
 
