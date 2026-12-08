@@ -34,6 +34,15 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
         DurableBufferOptions options,
         IRecordSerializer<T> serializer,
         ILoggerFactory? loggerFactory = null)
+        : this(options, serializer, loggerFactory, null)
+    {
+    }
+
+    internal DurableBufferHost(
+        DurableBufferOptions options,
+        IRecordSerializer<T> serializer,
+        ILoggerFactory? loggerFactory,
+        Action<string>? deleteFile)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.DispatchChannelCapacity, 0);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.MaxInFlightChunks, 0);
@@ -75,7 +84,8 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
                     BufferEventType.BufferQuarantineEvicted,
                     detail: $"Quarantine capacity exceeded; evicted {Path.GetFileName(path)}"));
             },
-            onDeadLetterAdded: _metrics.AddDeadLetterBytes);
+            onDeadLetterAdded: _metrics.AddDeadLetterBytes,
+            deleteFile: deleteFile);
 
         var backpressure = new BackpressureController(options);
 

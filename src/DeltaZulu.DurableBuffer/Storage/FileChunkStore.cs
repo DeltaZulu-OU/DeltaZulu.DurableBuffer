@@ -8,6 +8,7 @@ namespace DeltaZulu.DurableBuffer.Storage;
 internal sealed class FileChunkStore : IChunkStore
 {
     private readonly ILogger? _logger;
+    private readonly Action<string> _deleteFile;
     private readonly long _maxDeadLetterBytes;
     private readonly long _maxQuarantineBytes;
     private readonly Action<StoredChunk, long>? _onDeadLetterEvicted;
@@ -21,12 +22,14 @@ internal sealed class FileChunkStore : IChunkStore
         long maxQuarantineBytes = long.MaxValue,
         Action<StoredChunk, long>? onDeadLetterEvicted = null,
         Action<string, long>? onQuarantineEvicted = null,
-        Action<long>? onDeadLetterAdded = null)
+        Action<long>? onDeadLetterAdded = null,
+        Action<string>? deleteFile = null)
     {
         SealedPath = Path.Combine(basePath, "sealed");
         DeadLetterPath = Path.Combine(basePath, "deadletter");
         QuarantinePath = Path.Combine(basePath, "quarantine");
         _logger = logger;
+        _deleteFile = deleteFile ?? File.Delete;
         _maxDeadLetterBytes = maxDeadLetterBytes;
         _maxQuarantineBytes = maxQuarantineBytes;
         _onDeadLetterEvicted = onDeadLetterEvicted;
@@ -200,10 +203,10 @@ internal sealed class FileChunkStore : IChunkStore
         return file.LastWriteTimeUtc;
     }
 
-    private static void SafeDelete(string path)
+    private void SafeDelete(string path)
     {
         EnsureNotSymlink(path);
-        try { File.Delete(path); }
+        try { _deleteFile(path); }
         catch { /* best effort */ }
     }
 
