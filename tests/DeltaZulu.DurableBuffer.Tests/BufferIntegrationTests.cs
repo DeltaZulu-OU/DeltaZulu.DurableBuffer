@@ -202,6 +202,46 @@ public sealed class BufferIntegrationTests
     }
 
     [TestMethod]
+    public async Task Stop_ReleasesAllWritersBlockedOnBackpressure()
+    {
+        var options = new DurableBufferOptions {
+            StoragePath = _storagePath,
+            MaxDiskBytes = 1,
+            MaxChunkRecords = 1,
+            MaxChunkAge = TimeSpan.FromMinutes(5),
+            FullPolicy = BufferFullPolicy.Block
+        };
+        await using var host = new DurableBufferHost<string>(options, new JsonRecordSerializer<string>());
+        using var writers = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        await host.StartAsync(TestContext.CancellationToken);
+        var first = await host.Writer.WriteAsync("already accepted", TestContext.CancellationToken);
+        Assert.IsTrue(first.IsAccepted);
+
+        // No consumer releases the first sealed chunk. Both calls reach the
+        // backpressure wait synchronously and cannot proceed until signalled.
+        var second = host.Writer.WriteAsync("blocked one", writers.Token).AsTask();
+        var third = host.Writer.WriteAsync("blocked two", writers.Token).AsTask();
+        var pending = Task.WhenAll(second, third);
+        try
+        {
+            Assert.IsFalse(second.IsCompleted);
+            Assert.IsFalse(third.IsCompleted);
+            await host.StopAsync(TestContext.CancellationToken);
+            var results = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.CancellationToken);
+            Assert.IsTrue(results.All(result => result.Status == BufferWriteStatus.RejectedStopping));
+            var snapshot = host.Writer.GetSnapshot();
+            Assert.AreEqual(1L, snapshot.RecordsAcceptedTotal);
+            Assert.AreEqual(2L, snapshot.RecordsRejectedTotal);
+        }
+        finally
+        {
+            await writers.CancelAsync();
+            try { await pending; }
+            catch (OperationCanceledException) when (writers.IsCancellationRequested) { }
+        }
+    }
+
+    [TestMethod]
     public async Task Write_RejectedStopping_AfterStop()
     {
         var options = new DurableBufferOptions {
