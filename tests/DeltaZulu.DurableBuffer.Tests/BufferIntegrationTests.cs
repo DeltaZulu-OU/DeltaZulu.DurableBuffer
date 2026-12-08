@@ -410,6 +410,98 @@ public sealed class BufferIntegrationTests
         Assert.AreNotEqual(oldChunkId, newChunk.Id);
     }
 
+    private long StoredBytes(string directory) =>
+        Directory.EnumerateFiles(Path.Combine(_storagePath, directory))
+            .Sum(path => new FileInfo(path).Length);
+
+    [TestMethod]
+    public async Task Seal_AccountsForChunkAndMetadataFileLengths()
+    {
+        await using var host = new DurableBufferHost<string>(
+            new DurableBufferOptions { StoragePath = _storagePath, MaxChunkRecords = 1 },
+            new JsonRecordSerializer<string>());
+        var token = TestContext.CancellationToken;
+        await host.StartAsync(token);
+        Assert.IsTrue((await host.Writer.WriteAsync("record", token)).IsAccepted);
+        Assert.AreEqual(StoredBytes("sealed"), host.Writer.GetSnapshot().DiskBytesUsed);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Complete_ReleasesAllStoredBytes(bool recoverFirst)
+    {
+        var options = new DurableBufferOptions { StoragePath = _storagePath, MaxChunkRecords = 1 };
+        var token = TestContext.CancellationToken;
+        if (recoverFirst)
+        {
+            await using var original = new DurableBufferHost<string>(options, new JsonRecordSerializer<string>());
+            await original.StartAsync(token);
+            Assert.IsTrue((await original.Writer.WriteAsync("recovered", token)).IsAccepted);
+            await original.StopAsync(token);
+        }
+
+        await using var host = new DurableBufferHost<string>(options, new JsonRecordSerializer<string>());
+        await host.StartAsync(token);
+        if (!recoverFirst)
+            Assert.IsTrue((await host.Writer.WriteAsync("new", token)).IsAccepted);
+        var chunk = await host.Reader.SealedChunks.ReadAsync(token);
+        await host.Reader.CompleteAsync(chunk, token);
+        Assert.AreEqual(0L, StoredBytes("sealed"));
+        Assert.AreEqual(0L, host.Writer.GetSnapshot().DiskBytesUsed);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DeadLetter_AccountsForActualRetainedBytes(bool evictImmediately)
+    {
+        await using var host = new DurableBufferHost<string>(
+            new DurableBufferOptions {
+                StoragePath = _storagePath,
+                MaxChunkRecords = 1,
+                MaxDeadLetterBytes = evictImmediately ? 1 : long.MaxValue
+            }, new JsonRecordSerializer<string>());
+        var token = TestContext.CancellationToken;
+        await host.StartAsync(token);
+        Assert.IsTrue((await host.Writer.WriteAsync("record", token)).IsAccepted);
+        var chunk = await host.Reader.SealedChunks.ReadAsync(token);
+        await host.Reader.DeadLetterAsync(chunk, "test", token);
+        var snapshot = host.Writer.GetSnapshot();
+        Assert.AreEqual(StoredBytes("deadletter"), snapshot.DeadLetterBytesUsed);
+        Assert.AreEqual(0L, snapshot.DiskBytesUsed);
+        Assert.AreEqual(evictImmediately ? 1L : 0L, snapshot.ChunksDeadLetterEvictedTotal);
+    }
+
+    [TestMethod]
+    public async Task DropOldest_CountsEveryRecordAndReleasesEveryStoredByte()
+    {
+        await using var host = new DurableBufferHost<string>(
+            new DurableBufferOptions {
+                StoragePath = _storagePath,
+                MaxChunkRecords = 3,
+                MaxChunkBytes = 4096,
+                MaxDiskBytes = 5000,
+                MaxInFlightChunks = 1,
+                FullPolicy = BufferFullPolicy.DropOldest
+            }, new JsonRecordSerializer<string>());
+        var token = TestContext.CancellationToken;
+        await host.StartAsync(token);
+        for (var i = 0; i < 3; i++)
+            Assert.IsTrue((await host.Writer.WriteAsync(new string('a', 1000), token)).IsAccepted);
+        var held = await host.Reader.SealedChunks.ReadAsync(token);
+        for (var i = 0; i < 3; i++)
+            Assert.IsTrue((await host.Writer.WriteAsync(new string('b', 1000), token)).IsAccepted);
+
+        Assert.AreEqual(1, host.Writer.GetSnapshot().AvailableChunks);
+        var result = await host.Writer.WriteAsync("new", token);
+        Assert.AreEqual(BufferWriteStatus.DroppedOldestAndAccepted, result.Status);
+        Assert.AreEqual(3L, host.Writer.GetSnapshot().RecordsDroppedTotal);
+        Assert.AreEqual(StoredBytes("sealed"), host.Writer.GetSnapshot().DiskBytesUsed);
+        await host.Reader.CompleteAsync(held, token);
+        Assert.AreEqual(0L, host.Writer.GetSnapshot().DiskBytesUsed);
+    }
+
     private sealed class EventCollector(List<BufferEvent> events) : IObserver<BufferEvent>
     {
         public void OnCompleted() { }
