@@ -16,6 +16,7 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
     private readonly DurableBufferOptions _options;
     private readonly IRecordSerializer<T> _serializer;
     private readonly SemaphoreSlim _spaceAvailable = new(0, int.MaxValue);
+    private readonly CancellationTokenSource _stopSignal = new();
     private readonly IChunkStore _store;
     private readonly Func<CancellationToken, ValueTask<bool>> _tryDropOldestChunk;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -52,6 +53,7 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
         _chunkBuilder.Dispose();
         _writeLock.Dispose();
         _spaceAvailable.Dispose();
+        _stopSignal.Dispose();
     }
 
     public async ValueTask FlushAsync(CancellationToken cancellationToken = default)
@@ -78,8 +80,7 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
     {
         if (_stopping)
         {
-            _metrics.RecordRejected();
-            return new BufferWriteResult(BufferWriteStatus.RejectedStopping);
+            return RejectStopping();
         }
 
         ReadOnlyMemory<byte> serialized;
@@ -116,6 +117,14 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
+            // The final flush uses this same lock after marking the buffer stopped.
+            // A writer that has not entered the append boundary must not append
+            // after that flush, even if it passed the initial admission check.
+            if (_stopping)
+            {
+                return RejectStopping();
+            }
+
             if (_chunkBuilder.WouldExceedLimit(serialized.Length) && !_chunkBuilder.IsEmpty)
             {
                 await RotateChunkAsync(cancellationToken);
@@ -139,7 +148,17 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
         }
     }
 
-    internal void MarkStopping() => _stopping = true;
+    internal void MarkStopping()
+    {
+        _stopping = true;
+        _stopSignal.Cancel();
+    }
+
+    private BufferWriteResult RejectStopping()
+    {
+        _metrics.RecordRejected();
+        return new BufferWriteResult(BufferWriteStatus.RejectedStopping);
+    }
 
     internal async ValueTask RotateIfStaleAsync(CancellationToken cancellationToken)
     {
@@ -173,6 +192,11 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
         var droppedOldest = false;
         while (true)
         {
+            if (_stopping)
+            {
+                return RejectStopping();
+            }
+
             var diskUsed = _metrics.DiskBytesUsed;
             var memUsed = _chunkBuilder.CurrentBytes;
 
@@ -209,13 +233,31 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
                     return new BufferWriteResult(BufferWriteStatus.RejectedBufferFull);
 
                 case BufferFullPolicy.Block:
-                    await _spaceAvailable.WaitAsync(cancellationToken);
+                    // Shutdown wakes every blocked writer without consuming or
+                    // manufacturing space notifications. Caller cancellation
+                    // remains cancellation, rather than a stopping rejection.
+                    using (var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopSignal.Token))
+                    {
+                        try
+                        {
+                            await _spaceAvailable.WaitAsync(wait.Token);
+                        }
+                        catch (OperationCanceledException) when (_stopping && !cancellationToken.IsCancellationRequested)
+                        {
+                            return RejectStopping();
+                        }
+                    }
                     continue;
 
                 case BufferFullPolicy.DropOldest:
                     await _writeLock.WaitAsync(cancellationToken);
                     try
                     {
+                        if (_stopping)
+                        {
+                            return RejectStopping();
+                        }
+
                         var dropped = await _tryDropOldestChunk(cancellationToken);
                         if (!dropped)
                         {
