@@ -54,7 +54,9 @@ internal sealed class BufferMetricsCounter : IBufferMetrics
 
     public void RecordAccepted() => Interlocked.Increment(ref _recordsAccepted);
 
-    public void RecordDropped() => Interlocked.Increment(ref _recordsDropped);
+    public void RecordDropped() => RecordDropped(1);
+
+    internal void RecordDropped(int recordCount) => Interlocked.Add(ref _recordsDropped, recordCount);
 
     public void RecordRejected() => Interlocked.Increment(ref _recordsRejected);
 

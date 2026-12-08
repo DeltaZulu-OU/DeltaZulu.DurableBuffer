@@ -40,9 +40,10 @@ internal sealed class DurableBufferReader : IDurableBufferReader
         StoredChunk chunk,
         CancellationToken cancellationToken = default)
     {
+        var storedBytes = FileChunkStore.GetChunkFileBytes(chunk);
         await _store.DeleteAsync(chunk, cancellationToken);
         _metrics.ChunkCompleted();
-        _metrics.AddDiskBytes(-chunk.Metadata.PayloadBytes);
+        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(chunk) - storedBytes);
         _onChunkTerminal?.Invoke(chunk);
         _signalSpaceAvailable?.Invoke();
         _events.Publish(BufferEvent.Create(
@@ -54,9 +55,9 @@ internal sealed class DurableBufferReader : IDurableBufferReader
         string? reason = null,
         CancellationToken cancellationToken = default)
     {
+        var storedBytes = FileChunkStore.GetChunkFileBytes(chunk);
         var deadLettered = await _store.MoveToDeadLetterAsync(chunk, cancellationToken);
-        _metrics.AddDiskBytes(-chunk.Metadata.PayloadBytes);
-        _metrics.AddDeadLetterBytes(chunk.Metadata.PayloadBytes);
+        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(chunk) - storedBytes);
         _onChunkTerminal?.Invoke(chunk);
         _signalSpaceAvailable?.Invoke();
         _metrics.ChunkDeadLettered();

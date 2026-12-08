@@ -211,7 +211,7 @@ public sealed class FileChunkStoreTests
             var store = new FileChunkStore(
                 basePath,
                 maxDeadLetterBytes: singleChunkBytes + 16,
-                onDeadLetterEvicted: evicted.Add);
+                onDeadLetterEvicted: (chunk, _) => evicted.Add(chunk));
 
             var oldSealed = await store.SealAsync(oldId, oldData, oldMeta, TestContext.CancellationToken);
             await store.MoveToDeadLetterAsync(oldSealed, TestContext.CancellationToken);

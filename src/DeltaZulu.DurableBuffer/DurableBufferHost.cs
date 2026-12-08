@@ -61,8 +61,8 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
             loggerFactory?.CreateLogger<FileChunkStore>(),
             options.MaxDeadLetterBytes,
             options.MaxQuarantineBytes,
-            onDeadLetterEvicted: evicted => {
-                _metrics.AddDeadLetterBytes(-evicted.Metadata.PayloadBytes);
+            onDeadLetterEvicted: (evicted, bytes) => {
+                _metrics.AddDeadLetterBytes(-bytes);
                 _metrics.ChunkDeadLetterEvicted();
                 _eventBroadcaster.Publish(BufferEvent.Create(
                     BufferEventType.BufferDeadLetterEvicted, evicted.Id.Value,
@@ -74,7 +74,8 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
                 _eventBroadcaster.Publish(BufferEvent.Create(
                     BufferEventType.BufferQuarantineEvicted,
                     detail: $"Quarantine capacity exceeded; evicted {Path.GetFileName(path)}"));
-            });
+            },
+            onDeadLetterAdded: _metrics.AddDeadLetterBytes);
 
         var backpressure = new BackpressureController(options);
 
@@ -353,8 +354,10 @@ public sealed class DurableBufferHost<T> : IAsyncDisposable
             return false;
         }
 
+        var storedBytes = FileChunkStore.GetChunkFileBytes(oldest);
         await _store.DeleteAsync(oldest, cancellationToken);
-        _metrics.AddDiskBytes(-oldest.Metadata.PayloadBytes);
+        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(oldest) - storedBytes);
+        _metrics.RecordDropped(oldest.Metadata.RecordCount);
         _eventBroadcaster.Publish(BufferEvent.Create(
             BufferEventType.BufferChunkDropped,
             oldest.Id.Value,

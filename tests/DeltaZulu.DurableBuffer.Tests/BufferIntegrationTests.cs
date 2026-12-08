@@ -396,6 +396,7 @@ public sealed class BufferIntegrationTests
 
                 await store.DeleteAsync(oldest, ct);
                 metrics.AddDiskBytes(-oldest.Metadata.PayloadBytes);
+                metrics.RecordDropped(oldest.Metadata.RecordCount);
                 return true;
             });
         metrics.AddDiskBytes(options.MaxDiskBytes);

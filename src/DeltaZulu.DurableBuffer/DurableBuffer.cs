@@ -265,7 +265,6 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
                             return new BufferWriteResult(BufferWriteStatus.RejectedBufferFull);
                         }
 
-                        _metrics.RecordDropped();
                         droppedOldest = true;
                     }
                     finally
@@ -288,7 +287,7 @@ internal sealed class DurableBuffer<T> : IDurableBufferWriter<T>, IDisposable
             _chunkBuilder.ChunkId, data, metadata, cancellationToken);
 
         _metrics.ChunkSealed();
-        _metrics.AddDiskBytes(data.Length);
+        _metrics.AddDiskBytes(FileChunkStore.GetChunkFileBytes(storedChunk));
         _events.Publish(BufferEvent.Create(
             BufferEventType.BufferChunkSealed, storedChunk.Id.Value, chunk: storedChunk));
 

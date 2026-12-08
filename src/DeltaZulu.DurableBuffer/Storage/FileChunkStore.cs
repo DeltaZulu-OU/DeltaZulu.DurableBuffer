@@ -10,7 +10,8 @@ internal sealed class FileChunkStore : IChunkStore
     private readonly ILogger? _logger;
     private readonly long _maxDeadLetterBytes;
     private readonly long _maxQuarantineBytes;
-    private readonly Action<StoredChunk>? _onDeadLetterEvicted;
+    private readonly Action<StoredChunk, long>? _onDeadLetterEvicted;
+    private readonly Action<long>? _onDeadLetterAdded;
     private readonly Action<string, long>? _onQuarantineEvicted;
 
     public FileChunkStore(
@@ -18,8 +19,9 @@ internal sealed class FileChunkStore : IChunkStore
         ILogger? logger = null,
         long maxDeadLetterBytes = long.MaxValue,
         long maxQuarantineBytes = long.MaxValue,
-        Action<StoredChunk>? onDeadLetterEvicted = null,
-        Action<string, long>? onQuarantineEvicted = null)
+        Action<StoredChunk, long>? onDeadLetterEvicted = null,
+        Action<string, long>? onQuarantineEvicted = null,
+        Action<long>? onDeadLetterAdded = null)
     {
         SealedPath = Path.Combine(basePath, "sealed");
         DeadLetterPath = Path.Combine(basePath, "deadletter");
@@ -28,6 +30,7 @@ internal sealed class FileChunkStore : IChunkStore
         _maxDeadLetterBytes = maxDeadLetterBytes;
         _maxQuarantineBytes = maxQuarantineBytes;
         _onDeadLetterEvicted = onDeadLetterEvicted;
+        _onDeadLetterAdded = onDeadLetterAdded;
         _onQuarantineEvicted = onQuarantineEvicted;
 
         RejectUnsupportedStorageLayout(basePath);
@@ -66,6 +69,7 @@ internal sealed class FileChunkStore : IChunkStore
         CancellationToken cancellationToken = default)
     {
         var moved = await MoveChunkAsync(chunk, DeadLetterPath);
+        _onDeadLetterAdded?.Invoke(GetChunkFileBytes(moved));
         await TrimDeadLetterAsync(cancellationToken);
         return moved;
     }
@@ -147,7 +151,7 @@ internal sealed class FileChunkStore : IChunkStore
         }
     }
 
-    private static long GetChunkFileBytes(StoredChunk chunk)
+    internal static long GetChunkFileBytes(StoredChunk chunk)
     {
         long total = 0;
         if (File.Exists(chunk.ChunkFilePath))
@@ -298,10 +302,13 @@ internal sealed class FileChunkStore : IChunkStore
         while (total > _maxDeadLetterBytes && index < ordered.Count)
         {
             var evicted = ordered[index++];
-            total -= GetChunkFileBytes(evicted);
+            var bytes = GetChunkFileBytes(evicted);
             SafeDelete(evicted.ChunkFilePath);
             SafeDelete(evicted.MetadataFilePath);
-            _onDeadLetterEvicted?.Invoke(evicted);
+            var remainingBytes = GetChunkFileBytes(evicted);
+            var removedBytes = bytes - remainingBytes;
+            total -= removedBytes;
+            _onDeadLetterEvicted?.Invoke(evicted, removedBytes);
         }
     }
 
