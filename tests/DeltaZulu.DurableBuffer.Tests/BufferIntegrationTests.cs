@@ -158,6 +158,50 @@ public sealed class BufferIntegrationTests
     }
 
     [TestMethod]
+    public async Task Write_InFlightSerializationCannotAppendAfterStop()
+    {
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var options = new DurableBufferOptions {
+            StoragePath = _storagePath,
+            MaxChunkRecords = 100,
+            MaxChunkAge = TimeSpan.FromMinutes(5)
+        };
+        await using var host = new DurableBufferHost<string>(options, new GatedSerializer(entered, release));
+        await host.StartAsync(TestContext.CancellationToken);
+
+        var write = Task.Run(async () => await host.Writer.WriteAsync("late", TestContext.CancellationToken));
+        BufferWriteResult result;
+        try
+        {
+            Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(10), TestContext.CancellationToken));
+            await host.StopAsync(TestContext.CancellationToken);
+        }
+        finally
+        {
+            release.Set();
+            result = await write.WaitAsync(TimeSpan.FromSeconds(10), TestContext.CancellationToken);
+        }
+
+        Assert.AreEqual(BufferWriteStatus.RejectedStopping, result.Status,
+            "A record that has not entered the append boundary before shutdown must not be accepted after the final flush.");
+        var snapshot = host.Writer.GetSnapshot();
+        Assert.AreEqual(0L, snapshot.RecordsAcceptedTotal);
+        Assert.AreEqual(1L, snapshot.RecordsRejectedTotal);
+    }
+
+    private sealed class GatedSerializer(ManualResetEventSlim entered, ManualResetEventSlim release) : IRecordSerializer<string>
+    {
+        public ReadOnlyMemory<byte> Serialize(string record)
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(20)))
+                throw new TimeoutException("Test did not release serializer.");
+            return Encoding.UTF8.GetBytes(record);
+        }
+    }
+
+    [TestMethod]
     public async Task Write_RejectedStopping_AfterStop()
     {
         var options = new DurableBufferOptions {
